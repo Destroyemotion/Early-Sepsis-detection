@@ -1,0 +1,511 @@
+/* Sepsis Watch - design tokens and layout.
+ *
+ * Direction: a bedside patient monitor rather than a web page. Dark slate
+ * because ICU rooms are dim and monitors are dark; colour is reserved for
+ * clinical signal (never decoration); every number is monospaced with tabular
+ * figures so values don't shift as they refresh.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* Surfaces - deep blue-black like a monitor bezel, not pure black. */
+  --bg: #0b1014;
+  --panel: #131a20;
+  --panel-2: #18212a;
+  --line: #1f2a33;
+  --line-bright: #2c3a46;
+
+  /* Text */
+  --text: #e6edf3;
+  --muted: #7d8f9e;
+  --faint: #4d5c69;
+
+  /* Clinical signal palette, borrowed from monitor conventions. */
+  --ok: #35d6a4;
+  --watch: #f0b429;
+  --alert: #ff4d5e;
+  --trace: #4fd1ff;
+
+  --mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, monospace;
+  --sans: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  --rail: 260px;
+  --r: 4px; /* instruments have tight corners, not pills */
+}
+
+* { box-sizing: border-box; }
+
+html, body, #root { height: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Every figure uses tabular numerals. */
+.num, .mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+}
+
+button:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--trace);
+  outline-offset: 2px;
+}
+
+/* Small caps label used for every section heading and field name. */
+.eyebrow {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+/* ---------------------------------------------------------------- shell --- */
+
+.app {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: 100%;
+}
+
+.statusrail {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 0 18px;
+  height: 46px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.brand {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  font-family: var(--mono);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.brand b { color: var(--text); }
+.brand span { color: var(--alert); }
+
+.statusrail .spacer { flex: 1; }
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--faint);
+  flex: none;
+}
+
+.dot.live { background: var(--ok); box-shadow: 0 0 0 3px rgba(53, 214, 164, 0.16); }
+.dot.down { background: var(--alert); box-shadow: 0 0 0 3px rgba(255, 77, 94, 0.16); }
+
+.body {
+  display: grid;
+  grid-template-columns: var(--rail) 1fr;
+  min-height: 0;
+}
+
+/* ------------------------------------------------------------ left rail --- */
+
+.rail {
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 14px 8px;
+}
+
+.rail-list {
+  overflow-y: auto;
+  flex: 1;
+  padding: 0 8px 8px;
+}
+
+/* Patients are ordered by risk: the list itself is the triage queue. */
+.pcard {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid transparent;
+  border-left: 2px solid var(--faint);
+  border-radius: var(--r);
+  text-align: left;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.pcard:hover { background: var(--panel-2); }
+
+.pcard[aria-current='true'] {
+  background: var(--panel-2);
+  border-color: var(--line-bright);
+}
+
+.pcard.s-ok { border-left-color: var(--ok); }
+.pcard.s-watch { border-left-color: var(--watch); }
+.pcard.s-alert { border-left-color: var(--alert); }
+.pcard.s-none { border-left-color: var(--faint); }
+
+.pcard .pid {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pcard .psub { font-size: 10.5px; color: var(--faint); font-family: var(--mono); }
+
+.pcard .prisk {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.s-ok .prisk { color: var(--ok); }
+.s-watch .prisk { color: var(--watch); }
+.s-alert .prisk { color: var(--alert); }
+.s-none .prisk { color: var(--faint); }
+
+.rail-foot { padding: 10px; border-top: 1px solid var(--line); }
+
+.btn {
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line-bright);
+  border-radius: var(--r);
+  background: var(--panel-2);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text);
+  transition: border-color 120ms ease, color 120ms ease;
+}
+
+.btn:hover:not(:disabled) { border-color: var(--trace); color: var(--trace); }
+.btn:disabled { opacity: 0.5; cursor: progress; }
+
+.btn.ghost {
+  width: auto;
+  padding: 5px 9px;
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+/* ----------------------------------------------------------------- main --- */
+
+.main { overflow-y: auto; min-height: 0; }
+
+.section { padding: 20px 24px; border-bottom: 1px solid var(--line); }
+
+.section > .eyebrow { display: block; margin-bottom: 14px; }
+
+/* Verdict header: the one place with a genuinely large figure, because a
+ * clinician needs to read it from across the room. */
+.verdict {
+  display: flex;
+  align-items: flex-end;
+  gap: 28px;
+  flex-wrap: wrap;
+}
+
+.verdict .who { flex: 1; min-width: 180px; }
+
+.verdict .who h1 {
+  margin: 2px 0 0;
+  font-family: var(--mono);
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.verdict .who p { margin: 6px 0 0; color: var(--muted); font-size: 12.5px; }
+
+.bigrisk {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 68px;
+  font-weight: 600;
+  line-height: 0.86;
+  letter-spacing: -0.03em;
+}
+
+.bigrisk small { font-size: 22px; font-weight: 400; color: var(--faint); }
+
+.v-ok .bigrisk { color: var(--ok); }
+.v-watch .bigrisk { color: var(--watch); }
+.v-alert .bigrisk { color: var(--alert); }
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: var(--r);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+}
+
+.v-ok .badge { background: rgba(53, 214, 164, 0.12); color: var(--ok); }
+.v-watch .badge { background: rgba(240, 180, 41, 0.12); color: var(--watch); }
+.v-alert .badge { background: rgba(255, 77, 94, 0.13); color: var(--alert); }
+
+/* Alert pulses; nothing else on the page moves on its own. */
+.v-alert .badge .dot { background: var(--alert); animation: pulse 1.9s ease-in-out infinite; }
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
+
+.meta {
+  display: flex;
+  gap: 26px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.meta div { display: flex; flex-direction: column; gap: 3px; }
+
+.meta .v {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+}
+
+/* --------------------------------------------------- trajectory (signature) */
+
+.trace-wrap { position: relative; }
+
+.trace svg { display: block; width: 100%; height: auto; }
+
+/* The trace draws itself once on load, like a pen writing across paper. */
+.trace .draw {
+  stroke-dasharray: 1200;
+  stroke-dashoffset: 0;
+  animation: draw 900ms cubic-bezier(0.4, 0, 0.2, 1) 1;
+}
+
+@keyframes draw {
+  from { stroke-dashoffset: 1200; }
+  to { stroke-dashoffset: 0; }
+}
+
+.trace-legend {
+  display: flex;
+  gap: 20px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.trace-legend .chip { font-size: 10.5px; }
+
+.key {
+  width: 14px;
+  height: 0;
+  border-top: 1px solid currentColor;
+  flex: none;
+}
+
+.key.dash { border-top-style: dashed; }
+
+/* ----------------------------------------------------------------- why --- */
+
+/* Signed contributions: bars grow from a centre axis, right raises risk,
+ * left lowers it. Direction carries the meaning, so it is never colour-only. */
+.why { display: flex; flex-direction: column; gap: 2px; }
+
+.wrow {
+  display: grid;
+  grid-template-columns: minmax(150px, 1.1fr) 1fr 62px;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 0;
+}
+
+.wrow .wname {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wbar {
+  position: relative;
+  height: 15px;
+  background: linear-gradient(var(--line), var(--line)) center / 1px 100% no-repeat;
+}
+
+.wbar i {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 1px;
+}
+
+.wbar i.up { left: 50%; background: var(--alert); }
+.wbar i.down { right: 50%; background: var(--trace); }
+
+.wrow .wval {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 11.5px;
+  color: var(--muted);
+  text-align: right;
+}
+
+/* --------------------------------------------------------------- vitals --- */
+
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  overflow: hidden;
+}
+
+.cell { background: var(--panel); padding: 10px 12px; }
+
+.cell .cv {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 17px;
+  margin-top: 3px;
+}
+
+.cell.stale .cv { color: var(--faint); }
+.cell.stale .cv::after { content: ' —'; }
+
+/* ----------------------------------------------------- notices / states --- */
+
+.notice {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border-left: 2px solid var(--watch);
+  background: rgba(240, 180, 41, 0.06);
+  border-radius: 0 var(--r) var(--r) 0;
+  font-size: 12.5px;
+  color: #e8d9b4;
+}
+
+.notice + .notice { margin-top: 6px; }
+
+.notice.bad {
+  border-left-color: var(--alert);
+  background: rgba(255, 77, 94, 0.07);
+  color: #f6cdd2;
+}
+
+.empty {
+  display: grid;
+  place-content: center;
+  gap: 14px;
+  height: 100%;
+  padding: 40px;
+  text-align: center;
+}
+
+.empty h2 {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 17px;
+  font-weight: 500;
+}
+
+.empty p { margin: 0; color: var(--muted); max-width: 46ch; font-size: 13px; }
+
+.empty code {
+  font-family: var(--mono);
+  font-size: 12px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: 2px 6px;
+  color: var(--trace);
+}
+
+.skel {
+  height: 11px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, var(--panel-2), var(--line), var(--panel-2));
+  background-size: 200% 100%;
+  animation: shimmer 1.2s linear infinite;
+}
+
+@keyframes shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+
+/* ------------------------------------------------------------ responsive --- */
+
+@media (max-width: 820px) {
+  .body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .rail { border-right: none; border-bottom: 1px solid var(--line); max-height: 34vh; }
+  .bigrisk { font-size: 52px; }
+  .wrow { grid-template-columns: minmax(110px, 1fr) 1fr 56px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}

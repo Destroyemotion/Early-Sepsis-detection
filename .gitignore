@@ -1,0 +1,36 @@
+# --- Python -------------------------------------------------------------
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# --- Node / React -------------------------------------------------------
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+
+# --- Generated pipeline outputs ----------------------------------------
+backend/artifacts/
+backend/data/*.csv
+backend/data/*.psv
+
+# --- Environment / secrets ---------------------------------------------
+.env
+.env.local
+*.local
+
+# --- OS / editor --------------------------------------------------------
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp

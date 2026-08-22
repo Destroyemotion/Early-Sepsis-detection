@@ -1,0 +1,93 @@
+# =============================================================================
+# Default configuration for the early-stage sepsis detection pipeline.
+# Every value here is overridable via a custom YAML passed to --config, or
+# via CLI flags on main.py. See src/config.py for the typed schema.
+# =============================================================================
+
+seed: 42
+
+# -----------------------------------------------------------------------------
+# Synthetic data generation (src/data.py). Ignored when --data points at a real
+# PhysioNet 2019 directory of .psv files.
+# -----------------------------------------------------------------------------
+data:
+  n_patients: 2000
+  sepsis_prevalence: 0.08      # fraction of patients who become septic
+  min_hours: 8                 # min ICU hours per patient record
+  max_hours: 72                # max ICU hours per patient record
+  missing_vital_rate: 0.05     # fraction of vital readings randomly dropped
+  lab_measure_every: 8         # a lab is (re)measured roughly every N hours
+  output_path: data/synthetic.csv
+
+# -----------------------------------------------------------------------------
+# Label definition. The prediction horizon is the "early warning" lead time:
+# a septic patient is labelled positive from (onset - horizon) onward. This is
+# the PhysioNet 2019 convention with a configurable lead (default 6h).
+# -----------------------------------------------------------------------------
+labeling:
+  prediction_horizon_hours: 6
+  positive_persists: true      # once positive, stays positive through discharge
+
+# -----------------------------------------------------------------------------
+# Feature engineering (src/features.py).
+# -----------------------------------------------------------------------------
+features:
+  ffill_cutoff_hours: 24       # max hours a sparse lab value is carried forward
+  rolling_windows: [3, 6, 12]  # trailing (backward-only) window sizes, in hours
+  rolling_aggs: [mean, min, max, std, delta, slope]
+  # Sparse lab tests that receive forward-fill:
+  lab_columns:
+    [Lactate, WBC, Creatinine, Platelets, Bilirubin_total, BUN, Glucose,
+     Potassium, Hct, Hgb]
+  # Densely-sampled vital signs:
+  vital_columns: [HR, O2Sat, Temp, SBP, MAP, DBP, Resp]
+  # Columns that receive rolling-window aggregation (kept to a clinically
+  # meaningful subset to bound feature count and runtime):
+  dynamic_columns:
+    [HR, O2Sat, Temp, SBP, DBP, Resp, MAP, ShockIndex, PulsePressure,
+     Lactate, WBC, Creatinine]
+  # Static / slowly-varying columns passed through as-is:
+  demographic_columns: [Age, Gender, ICULOS, HospAdmTime]
+
+# -----------------------------------------------------------------------------
+# Cross-validation. Splits are ALWAYS at the patient_id level.
+# -----------------------------------------------------------------------------
+cv:
+  n_splits: 5
+  stratified: true             # StratifiedGroupKFold vs plain GroupKFold
+
+# -----------------------------------------------------------------------------
+# Models. `which` selects which learners to train and compare.
+# -----------------------------------------------------------------------------
+model:
+  which: [xgboost, lightgbm]
+  xgboost:
+    n_estimators: 400
+    learning_rate: 0.05
+    max_depth: 6
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_lambda: 1.0
+    min_child_weight: 5
+  lightgbm:
+    n_estimators: 400
+    learning_rate: 0.05
+    num_leaves: 63
+    subsample: 0.8
+    colsample_bytree: 0.8
+    reg_lambda: 1.0
+    min_child_samples: 20
+
+# -----------------------------------------------------------------------------
+# Evaluation & explainability (src/evaluate.py).
+# -----------------------------------------------------------------------------
+evaluation:
+  thresholds: [0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+  shap_sample_size: 2000       # rows sampled for the SHAP summary plot
+  top_k_features: 20
+
+# -----------------------------------------------------------------------------
+# Where models, metrics, plots and OOF predictions are written.
+# -----------------------------------------------------------------------------
+output:
+  artifacts_dir: artifacts

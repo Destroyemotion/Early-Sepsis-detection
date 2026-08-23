@@ -3,23 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
+    <meta name="color-scheme" content="light" />
     <title>Sepsis Watch</title>
     <meta
       name="description"
       content="ICU early-warning dashboard: hourly sepsis risk with per-patient explanation."
     />
     <!--
-      IBM Plex is the type system for this dashboard: Plex Mono for every
-      figure (tabular numerals mean values don't shift horizontally as they
-      update, the way they don't on a real bedside monitor) and Plex Sans for
-      UI text. Loaded with a system fallback so the app is still legible if
+      The Clinical Signal Room type system: Space Grotesk for every figure
+      (its tabular numerals mean values don't shift horizontally as they
+      update, the way they don't on a real bedside monitor) and DM Sans for UI
+      text. styles.css also @imports these, so the app still styles correctly
+      if opened without this document; the link here just lets the browser
+      start the font fetch earlier, and a system fallback keeps it legible if
       the network is unavailable during a demo.
     -->
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap"
       rel="stylesheet"
     />
   </head>

@@ -7,7 +7,13 @@
 # Recipe lines MUST be TAB-indented (required by make).
 # Run `make` or `make help` to list every target.
 
-PYTHON    ?= python3
+# Prefer the project virtualenv over whatever `python3` happens to resolve to.
+# Bare `python3` picks up /Library/Frameworks/Python.framework on macOS even
+# when .venv exists, which fails with `ModuleNotFoundError: No module named
+# 'motor'`. Using the venv interpreter by absolute path means no target ever
+# depends on the venv being activated first.
+VENV_PYTHON := $(CURDIR)/.venv/bin/python
+PYTHON    ?= $(if $(wildcard $(VENV_PYTHON)),$(VENV_PYTHON),python3)
 BACKEND   ?= backend
 FRONTEND  ?= frontend
 DATA      ?= data/synthetic.csv
@@ -17,7 +23,7 @@ WEB_PORT  ?= 5173
 
 .DEFAULT_GOAL := help
 .PHONY: help install install-api install-web demo generate train \
-        api web mongo mongo-stop test lint clean clean-web
+        api web seed reseed predict-demo mongo mongo-stop test test-api test-web lint clean clean-web
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) \
@@ -60,10 +66,24 @@ api: ## Run the FastAPI server on :$(API_PORT) with autoreload
 web: ## Run the React dev server on :$(WEB_PORT)
 	cd $(FRONTEND) && npm run dev -- --port $(WEB_PORT)
 
+seed: ## Fill the running API with a synthetic 7-patient ward
+	cd $(BACKEND) && $(PYTHON) seed.py --url http://127.0.0.1:$(API_PORT)
+
+reseed: ## Clear the board, then seed it fresh (use before a demo)
+	cd $(BACKEND) && $(PYTHON) seed.py --url http://127.0.0.1:$(API_PORT) --clear
+
+predict-demo: ## Generate varied patients, score them with the model, print predictions
+	cd $(BACKEND) && $(PYTHON) predict_demo.py --url http://127.0.0.1:$(API_PORT) --clear
+
 # ------------------------------------------------------------------ checks ---
 
-test: ## Run the Python test suite
+test: test-api test-web ## Run every test suite
+
+test-api: ## Run the Python test suite
 	cd $(BACKEND) && $(PYTHON) -m pytest -q
+
+test-web: ## Run the frontend triage-rule tests (node built-in runner, no deps)
+	cd $(FRONTEND) && node --test src/*.test.mjs
 
 lint: ## Byte-compile all Python sources (quick syntax check)
 	cd $(BACKEND) && $(PYTHON) -m py_compile main.py conftest.py src/*.py api/*.py tests/*.py

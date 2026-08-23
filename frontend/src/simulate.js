@@ -34,9 +34,11 @@ const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x))
 /**
  * @param {object}  opts
  * @param {string}  opts.patientId
- * @param {number}  opts.hours        Length of stay to synthesise.
+ * @param {number}  opts.hours          Length of stay to synthesise.
  * @param {boolean} opts.deteriorating  Septic trajectory vs. stable patient.
- * @param {number}  opts.onsetHour    Hour at which deterioration begins.
+ * @param {number}  opts.onsetHour      Hour at which deterioration begins.
+ * @param {number}  [opts.peakSeverity] Ceiling on how far this patient
+ *   decompensates, 0..1. Omit and a random ceiling is drawn per patient.
  * @returns {Array} readings ready for POST /api/ingest/batch
  */
 export function buildStay({
@@ -44,19 +46,35 @@ export function buildStay({
   hours = 24,
   deteriorating = true,
   onsetHour = 14,
+  peakSeverity,
 } = {}) {
   const readings = []
   const end = Date.now()
   const start = end - hours * 3600_000
 
-  // `sev` ramps 0 -> 1 after onset and drives every signal coherently, so the
-  // vitals move together the way they do in real decompensation rather than
-  // drifting independently.
-  const severity = (h) => {
-    if (!deteriorating) return 0
-    if (h < onsetHour) return 0
-    return clamp((h - onsetHour) / Math.max(1, hours - onsetHour), 0, 1)
-  }
+  // How far this particular patient decompensates. Drawing a random ceiling per
+  // patient is what keeps a ward of "deteriorating" admissions from all pegging
+  // at risk 1.00: the model was fit on over-separable synthetic data, so a
+  // patient driven all the way to the physiological extreme snaps to the top of
+  // the range. Capping each patient at a random severity spreads the board out
+  // — some only ever drift to a watch-level abnormality, others go fully septic.
+  const sevMax = deteriorating
+    ? clamp(peakSeverity ?? 0.4 + 0.6 * Math.random(), 0, 1)
+    : 0
+
+  // `sev` ramps 0 -> sevMax through onsetHour and drives every signal
+  // coherently, so the vitals move together the way they do in real
+  // decompensation rather than drifting independently.
+  //
+  // Logistic, not linear-from-a-standing-start. A ramp that begins abruptly at
+  // onsetHour makes every feature jump in the same hour, and the model - whose
+  // boundary is already sharp because it was fit on synthetic data - snaps from
+  // 0.00 to its ceiling in a single step. A curve is the honest shape anyway:
+  // sepsis announces itself in hours of drift, and those drifting hours are
+  // precisely the lead time this system claims to buy.
+  const steep = 0.4
+  const severity = (h) =>
+    sevMax === 0 ? 0 : sevMax / (1 + Math.exp(-steep * (h - onsetHour)))
 
   const at = (ms) => new Date(ms).toISOString()
 

@@ -1,0 +1,107 @@
+%% Sepsis Watch -- end-to-end workflow.
+%% Renders on GitHub, in mermaid.live, and anywhere Mermaid is supported.
+flowchart TD
+
+%% ===========================================================================
+%% 1. OFFLINE: build the model
+%% ===========================================================================
+subgraph TRAIN["① Offline · train the model"]
+  direction TB
+  RAW["Training data<br/><i>PhysioNet 2019 .psv<br/>or synthetic generator</i>"]
+  LOAD["Load to one row<br/>per patient-hour<br/><i>ICULOS = hour + 1</i>"]
+  LABEL["Shift the label backwards<br/>by the prediction horizon<br/><b>positive from onset − 6 h</b>"]
+  FEATA["Build feature matrix<br/><b>239 columns</b><br/><i>trailing rolling 3/6/12 h,<br/>deltas, slopes, domain scores</i>"]
+  CV["StratifiedGroupKFold<br/><b>split on patient_id</b>"]
+  FIT["Fit XGBoost + LightGBM<br/><i>scale_pos_weight per fold,<br/>NaN left un-imputed</i>"]
+  EVAL["Out-of-fold AUPRC / AUROC<br/>+ threshold sweep<br/><i>pick 0.95 sensitivity → 0.15</i>"]
+
+  RAW --> LOAD --> LABEL --> FEATA --> CV --> FIT --> EVAL
+end
+
+EVAL ==> ART[["<b>artifacts/</b><br/>best_model_lightgbm.joblib<br/>feature_names · metrics · SHAP"]]
+
+%% ===========================================================================
+%% 2. LIVE INGESTION
+%% ===========================================================================
+subgraph INGEST["② Live · ingest an irregular device feed"]
+  direction TB
+  DEV["Bedside devices<br/><i>vitals every 5 min<br/>shock index every 10 min<br/>labs every 4 h · bilirubin 12 h</i>"]
+  POST["POST /api/ingest<br/>POST /api/ingest/batch<br/><i>any subset of fields,<br/>extra=forbid rejects typos</i>"]
+  VALID{"Passes physiological<br/>bounds?"}
+  R422["422 with the offending field<br/><i>nothing partially written</i>"]
+  MONGO[("MongoDB<br/><b>native time-series</b><br/>timeField=ts · metaField=meta<br/><i>one doc per event</i>")]
+  ATTRS["PUT /api/patients/id<br/><i>Age · Gender · HospAdmTime</i>"]
+
+  DEV --> POST --> VALID
+  VALID -- no --> R422
+  VALID -- yes --> MONGO
+  ATTRS --> MONGO
+end
+
+%% ===========================================================================
+%% 3. SCORING
+%% ===========================================================================
+subgraph SCORE["③ Score · GET /api/patients/id/predict"]
+  direction TB
+  FETCH["Fetch this patient's readings"]
+  RESAMPLE["<b>Reconcile frequencies</b><br/>resample to a strict gapless<br/>hourly grid<br/><i>vitals = hourly mean,<br/>labs = last value in hour</i>"]
+  FFILL["Forward-fill labs<br/><b>24 h staleness cutoff</b><br/><i>never backwards</i>"]
+  ENSURE["Materialise every expected signal,<br/>all-NaN if never observed<br/><i>keeps the vector width fixed</i>"]
+  FEATB["Build feature matrix<br/><b>same code as training</b>"]
+  ALIGN["reindex to metadata<br/>feature_names<br/><b>239 columns, exact order</b>"]
+  PRED["LightGBM predict_proba<br/>every hour → trajectory"]
+  SHAP["pred_contrib=True<br/><i>exact per-row SHAP,<br/>no shap package at serving</i>"]
+
+  FETCH --> RESAMPLE --> FFILL --> ENSURE --> FEATB --> ALIGN --> PRED --> SHAP
+end
+
+MONGO ==> FETCH
+ART ==> ALIGN
+
+%% ===========================================================================
+%% 4. VERDICT
+%% ===========================================================================
+SHAP --> HIST{"At least<br/>MIN_HISTORY_HOURS<br/>on the grid?"}
+HIST -- "no · 1–2 h" --> INSUF["<b>INSUFFICIENT</b><br/><i>rolling windows still empty —<br/>UI shows an em dash, hides the<br/>trajectory and the bars</i>"]
+HIST -- yes --> THRESH{"risk ≥ threshold<br/><i>0.15</i>?"}
+THRESH -- yes --> ALERTV["<b>ALERT</b><br/><i>≈6 h before onset</i>"]
+THRESH -- no --> OKV["<b>OK</b><br/><i>watch band at ≥ half threshold</i>"]
+
+%% ===========================================================================
+%% 5. DASHBOARD
+%% ===========================================================================
+subgraph UI["④ Dashboard · localhost:5173"]
+  direction TB
+  RAIL["<b>Triage rail</b><br/>scored by risk desc →<br/>thin history → failed"]
+  VERDICT["<b>How bad</b><br/>risk · verdict · features observed"]
+  TRAJ["<b>Since when</b><br/>strip-chart with the threshold<br/>as a hairline and the<br/><b>crossing hour marked</b>"]
+  WHY["<b>On what evidence</b><br/>signed SHAP bars<br/>+ latest hourly values"]
+  WARN["<b>Data quality</b><br/><i>e.g. Temp never observed →<br/>risk reads systematically low</i>"]
+
+  RAIL --> VERDICT --> TRAJ --> WHY --> WARN
+end
+
+INSUF --> RAIL
+ALERTV --> RAIL
+OKV --> RAIL
+
+SEED["<b>make seed</b><br/><i>7-patient synthetic ward:<br/>2 septic · 1 watch · 2 stable ·<br/>1 too-new · 1 missing Temp</i>"]
+SEED -.-> POST
+
+%% ===========================================================================
+classDef data fill:#eef4fb,stroke:#5b7fa6,color:#16222e
+classDef proc fill:#ffffff,stroke:#8b98a5,color:#16222e
+classDef guard fill:#fff8e6,stroke:#c98a00,color:#3d2c00
+classDef bad fill:#ffecee,stroke:#c9313f,color:#3d0006
+classDef good fill:#e9f9f3,stroke:#1d9c74,color:#00291d
+classDef store fill:#f3eefb,stroke:#7d5ba6,color:#1d1029
+classDef demo fill:#f6f7f8,stroke:#b6bec7,color:#3d474f
+
+class RAW,LOAD,DEV,ATTRS data
+class LABEL,FEATA,CV,FIT,EVAL,FETCH,RESAMPLE,FFILL,ENSURE,FEATB,ALIGN,PRED,SHAP,POST proc
+class VALID,HIST,THRESH guard
+class R422,INSUF,ALERTV,WARN bad
+class OKV good
+class MONGO,ART store
+class RAIL,VERDICT,TRAJ,WHY demo
+class SEED demo

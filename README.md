@@ -9,6 +9,7 @@ how it got there, and which signals are driving it.
 Sepsis/
 ├── backend/            Python: ML pipeline + FastAPI serving layer
 │   ├── main.py             CLI — generate / train / demo
+│   ├── seed.py             fill a running API with a synthetic ward
 │   ├── src/                config, data, features, train, evaluate
 │   ├── api/                main.py (FastAPI + Motor), resampling.py
 │   ├── tests/              leakage, feature and resampling tests
@@ -19,7 +20,8 @@ Sepsis/
 │   ├── requirements-api.txt    serving deps
 │   └── Dockerfile
 ├── frontend/           React (Vite) dashboard
-│   └── src/                App.jsx, Trajectory.jsx, api.js, simulate.js
+│   └── src/                App.jsx, Trajectory.jsx, api.js,
+│                           triage.js (+ tests), simulate.js
 └── Makefile            every command below, as a target
 ```
 
@@ -33,9 +35,24 @@ make api        # 2. FastAPI on :8000
 make web        # 3. React dashboard on :5173
 ```
 
-Then open http://localhost:5173 and click **Admit septic case** in the left
-rail. That synthesises a 26-hour ICU stay at real device cadences, ingests it,
-and scores it — so you can see the whole path work without a live data feed.
+Then fill the board with a synthetic ward and open http://localhost:5173:
+
+```
+make seed
+```
+
+That creates seven patients covering every state the dashboard can show: two
+clear septic cases with different onset hours (so the crossing marker and the
+lead time differ between them), one shallow drift that sits in WATCH without
+firing, two stable patients, one admitted an hour ago that trips the history
+guard, and one whose monitor sends no temperature, which raises the
+data-quality warning. `make reseed` clears the board first — useful between
+demo runs. The cohort is deterministic (`--seed`, default 7), so a rehearsed
+demo shows the same board twice.
+
+For a single patient instead, click **Admit septic case** in the left rail: it
+synthesises a 26-hour ICU stay at real device cadences, ingests it, and scores
+it — the whole path, without a live data feed.
 
 First time only:
 
@@ -86,6 +103,119 @@ Everything lands in `backend/artifacts/`: the winning model as
 metadata), `metrics_summary.json`, out-of-fold predictions, a threshold sweep
 per model, and SHAP global importance plus a summary plot.
 
+## Workflow
+
+Source: [`workflow.mermaid`](workflow.mermaid) — edit that file, then paste
+it into <https://mermaid.live> to export a PNG or SVG for slides.
+
+```mermaid
+flowchart TD
+
+%% ===========================================================================
+%% 1. OFFLINE: build the model
+%% ===========================================================================
+subgraph TRAIN["① Offline · train the model"]
+  direction TB
+  RAW["Training data<br/><i>PhysioNet 2019 .psv<br/>or synthetic generator</i>"]
+  LOAD["Load to one row<br/>per patient-hour<br/><i>ICULOS = hour + 1</i>"]
+  LABEL["Shift the label backwards<br/>by the prediction horizon<br/><b>positive from onset − 6 h</b>"]
+  FEATA["Build feature matrix<br/><b>239 columns</b><br/><i>trailing rolling 3/6/12 h,<br/>deltas, slopes, domain scores</i>"]
+  CV["StratifiedGroupKFold<br/><b>split on patient_id</b>"]
+  FIT["Fit XGBoost + LightGBM<br/><i>scale_pos_weight per fold,<br/>NaN left un-imputed</i>"]
+  EVAL["Out-of-fold AUPRC / AUROC<br/>+ threshold sweep<br/><i>pick 0.95 sensitivity → 0.15</i>"]
+
+  RAW --> LOAD --> LABEL --> FEATA --> CV --> FIT --> EVAL
+end
+
+EVAL ==> ART[["<b>artifacts/</b><br/>best_model_lightgbm.joblib<br/>feature_names · metrics · SHAP"]]
+
+%% ===========================================================================
+%% 2. LIVE INGESTION
+%% ===========================================================================
+subgraph INGEST["② Live · ingest an irregular device feed"]
+  direction TB
+  DEV["Bedside devices<br/><i>vitals every 5 min<br/>shock index every 10 min<br/>labs every 4 h · bilirubin 12 h</i>"]
+  POST["POST /api/ingest<br/>POST /api/ingest/batch<br/><i>any subset of fields,<br/>extra=forbid rejects typos</i>"]
+  VALID{"Passes physiological<br/>bounds?"}
+  R422["422 with the offending field<br/><i>nothing partially written</i>"]
+  MONGO[("MongoDB<br/><b>native time-series</b><br/>timeField=ts · metaField=meta<br/><i>one doc per event</i>")]
+  ATTRS["PUT /api/patients/id<br/><i>Age · Gender · HospAdmTime</i>"]
+
+  DEV --> POST --> VALID
+  VALID -- no --> R422
+  VALID -- yes --> MONGO
+  ATTRS --> MONGO
+end
+
+%% ===========================================================================
+%% 3. SCORING
+%% ===========================================================================
+subgraph SCORE["③ Score · GET /api/patients/id/predict"]
+  direction TB
+  FETCH["Fetch this patient's readings"]
+  RESAMPLE["<b>Reconcile frequencies</b><br/>resample to a strict gapless<br/>hourly grid<br/><i>vitals = hourly mean,<br/>labs = last value in hour</i>"]
+  FFILL["Forward-fill labs<br/><b>24 h staleness cutoff</b><br/><i>never backwards</i>"]
+  ENSURE["Materialise every expected signal,<br/>all-NaN if never observed<br/><i>keeps the vector width fixed</i>"]
+  FEATB["Build feature matrix<br/><b>same code as training</b>"]
+  ALIGN["reindex to metadata<br/>feature_names<br/><b>239 columns, exact order</b>"]
+  PRED["LightGBM predict_proba<br/>every hour → trajectory"]
+  SHAP["pred_contrib=True<br/><i>exact per-row SHAP,<br/>no shap package at serving</i>"]
+
+  FETCH --> RESAMPLE --> FFILL --> ENSURE --> FEATB --> ALIGN --> PRED --> SHAP
+end
+
+MONGO ==> FETCH
+ART ==> ALIGN
+
+%% ===========================================================================
+%% 4. VERDICT
+%% ===========================================================================
+SHAP --> HIST{"At least<br/>MIN_HISTORY_HOURS<br/>on the grid?"}
+HIST -- "no · 1–2 h" --> INSUF["<b>INSUFFICIENT</b><br/><i>rolling windows still empty —<br/>UI shows an em dash, hides the<br/>trajectory and the bars</i>"]
+HIST -- yes --> THRESH{"risk ≥ threshold<br/><i>0.15</i>?"}
+THRESH -- yes --> ALERTV["<b>ALERT</b><br/><i>≈6 h before onset</i>"]
+THRESH -- no --> OKV["<b>OK</b><br/><i>watch band at ≥ half threshold</i>"]
+
+%% ===========================================================================
+%% 5. DASHBOARD
+%% ===========================================================================
+subgraph UI["④ Dashboard · localhost:5173"]
+  direction TB
+  RAIL["<b>Triage rail</b><br/>scored by risk desc →<br/>thin history → failed"]
+  VERDICT["<b>How bad</b><br/>risk · verdict · features observed"]
+  TRAJ["<b>Since when</b><br/>strip-chart with the threshold<br/>as a hairline and the<br/><b>crossing hour marked</b>"]
+  WHY["<b>On what evidence</b><br/>signed SHAP bars<br/>+ latest hourly values"]
+  WARN["<b>Data quality</b><br/><i>e.g. Temp never observed →<br/>risk reads systematically low</i>"]
+
+  RAIL --> VERDICT --> TRAJ --> WHY --> WARN
+end
+
+INSUF --> RAIL
+ALERTV --> RAIL
+OKV --> RAIL
+
+SEED["<b>make seed</b><br/><i>7-patient synthetic ward:<br/>2 septic · 1 watch · 2 stable ·<br/>1 too-new · 1 missing Temp</i>"]
+SEED -.-> POST
+
+%% ===========================================================================
+classDef data fill:#eef4fb,stroke:#5b7fa6,color:#16222e
+classDef proc fill:#ffffff,stroke:#8b98a5,color:#16222e
+classDef guard fill:#fff8e6,stroke:#c98a00,color:#3d2c00
+classDef bad fill:#ffecee,stroke:#c9313f,color:#3d0006
+classDef good fill:#e9f9f3,stroke:#1d9c74,color:#00291d
+classDef store fill:#f3eefb,stroke:#7d5ba6,color:#1d1029
+classDef demo fill:#f6f7f8,stroke:#b6bec7,color:#3d474f
+
+class RAW,LOAD,DEV,ATTRS data
+class LABEL,FEATA,CV,FIT,EVAL,FETCH,RESAMPLE,FFILL,ENSURE,FEATB,ALIGN,PRED,SHAP,POST proc
+class VALID,HIST,THRESH guard
+class R422,INSUF,ALERTV,WARN bad
+class OKV good
+class MONGO,ART store
+class RAIL,VERDICT,TRAJ,WHY demo
+class SEED demo
+```
+
 ## How it works
 
 **Leakage prevention is the design constraint, not a feature.** Every split is
@@ -124,12 +254,15 @@ reaches 0.95: missing a septic patient costs far more than a false alarm.
 | --- | --- | --- |
 | `POST` | `/api/ingest` | One partial reading — any subset of vitals/labs, exact timestamp |
 | `POST` | `/api/ingest/batch` | Bulk append, for replaying a stay |
-| `PUT` | `/api/patients/{id}` | Static attributes (Age, Gender, HospAdmTime) |
+| `PUT` | `/api/patients/{id}` | Static attributes (Age, Gender, HospAdmTime) + optional `display_name`/`bed` labels |
 | `GET` | `/api/patients` | Patient roster |
 | `GET` | `/api/patients/{id}/readings` | Raw readings as ingested — the audit trail |
 | `GET` | `/api/patients/{id}/hourly` | The reconciled hourly grid |
-| `GET` | `/api/patients/{id}/predict` | Risk, ALERT/OK verdict, trajectory, top contributions |
+| `GET` | `/api/patients/{id}/predict` | Risk, ALERT/OK/INSUFFICIENT verdict, trajectory, top contributions |
+| `GET` | `/api/dashboard` | The **whole ward, scored, in one call** — every patient's vitals, NEWS2/qSOFA, risk trajectory, labs, alerts and timeline |
 | `GET` | `/api/model` | Model card — name, feature count, OOF metrics |
+| `DELETE` | `/api/patients/{id}` | Discharge one patient: their readings and attributes |
+| `DELETE` | `/api/patients?confirm=true` | Clear the whole board — unrecoverable |
 | `GET` | `/health` | Liveness + database reachability |
 
 Interactive docs at http://127.0.0.1:8000/docs.
@@ -147,7 +280,13 @@ curl -X POST http://127.0.0.1:8000/api/ingest \
   -d '{"patient_id":"p1","timestamp":"2026-08-22T10:05:00Z","HR":96,"SBP":104,"Lactate":2.4}'
 
 curl http://127.0.0.1:8000/api/patients/p1/predict
+
+curl -X DELETE 'http://127.0.0.1:8000/api/patients?confirm=true'
 ```
+
+The wipe requires `confirm=true` because it drops the collections rather than
+filtering them: unfiltered deletes are restricted on a MongoDB time-series
+collection, so there is nothing to roll back.
 
 ### Configuration
 
@@ -162,12 +301,27 @@ All optional, read from the environment.
 | `MODEL_PATH` | `artifacts/best_model_lightgbm.joblib` | Trained model |
 | `CONFIG_PATH` | `configs/default.yaml` | Feature config |
 | `ALERT_THRESHOLD` | `0.15` | Risk at/above which the verdict is ALERT |
+| `CRITICAL_RISK` | `0.60` | Risk at/above which `/api/dashboard` bands a patient Critical |
+| `MIN_HISTORY_HOURS` | `3` | Below this the verdict is INSUFFICIENT and no risk is shown |
+| `TREND_WINDOW_HOURS` | `24` | How many trailing hours `/api/dashboard` returns per trend series |
 | `CORS_ORIGINS` | `*` | Comma-separated allowed origins |
+
+### Why risk is withheld on short stays
+
+A patient with one hour on the grid still produces a probability, and that
+probability renders exactly as confidently as one backed by a full day — but
+every 3-, 6- and 12-hour rolling feature behind it is empty, so it carries
+almost no information. Rather than print it, `/api/predict` returns
+`verdict: "INSUFFICIENT"` with `sufficient_history: false` below
+`MIN_HISTORY_HOURS`, and the dashboard shows an em dash, suppresses the
+trajectory and the contribution bars, and sorts the patient below every scored
+one. The number is still in the `risk` field for anything that wants it.
 
 ## Dashboard
 
-The left rail is the triage queue, ordered by risk descending. The main panel
-answers three questions in order: how bad (verdict), since when (the risk
+The left rail is the triage queue: scored patients by risk descending, then
+patients whose stay is too short to score, then anything that failed. The main
+panel answers three questions in order: how bad (verdict), since when (the risk
 trajectory, with the alert threshold as a hairline and the crossing hour
 marked), and on what evidence (signed per-feature contributions for the current
 hour, then the latest hourly values).
@@ -180,14 +334,77 @@ Contributions come from LightGBM's own `pred_contrib=True`, which yields exact
 per-row SHAP values without the `shap` package at serving time. Bars right of
 the axis raise risk, left of it lower it.
 
+Each row has a discharge control on hover, and **Clear board** wipes everything
+— useful between demo runs, since a board still holding the previous run's
+patients buries the one you want to talk about.
+
+The dashboard polls a single endpoint — `GET /api/dashboard` — every 15 s and
+renders the whole ward from that one payload, rather than one request per
+patient. That matters for more than round trips: every patient in the response
+shares one `fetchedAt`, so the board can never show two patients scored seconds
+apart as though they were simultaneous, and there is one loading state instead
+of N. NEWS2 and qSOFA are computed server-side (SpO2 Scale 1; components that
+this feed never carries — supplemental oxygen, consciousness — are reported
+*unavailable*, never scored as normal), so the client never re-derives a
+clinical number the server already decided.
+
 The dashboard calls same-origin `/api/...` paths and Vite proxies them to
 :8000, so there is no CORS preflight in development. Point `VITE_API_TARGET` at
 a different backend if needed.
 
+### Using the PulseGuard reference frontend
+
+`/api/dashboard` implements the PulseGuard `SepsisDashboardResponse` contract
+(`shared/sepsis.ts`) exactly: the required patient fields are emitted under the
+same camelCase names, and the extra fields this backend adds (the risk
+trajectory, lead time, per-feature drivers, `notMonitored`, verdict) are
+additive and ignored by that client. So the reference app runs against this
+backend with **one env var** — set `SEPSIS_API_BASE_URL` to the FastAPI origin
+(e.g. `http://127.0.0.1:8000`) and it fetches the live ward instead of its demo
+data. Its `SEPSIS_API_KEY` bearer token, if set, is attached server-side only
+and is never exposed to the browser.
+
+## Deploying the frontend to Vercel
+
+The `frontend/` is a static Vite build and deploys to Vercel cleanly; the
+backend (FastAPI + MongoDB + LightGBM) is a stateful service that does **not**
+belong on Vercel's serverless runtime — run it from the `Dockerfile` on a
+container host (Render, Railway, Fly.io, Cloud Run) or any VM, and point the
+deployed frontend at it.
+
+In development the client uses same-origin `/api` paths that Vite proxies to
+:8000. A production build has no proxy, so set **`VITE_API_BASE_URL`** at build
+time to the backend's public origin and every request goes straight there;
+leaving it unset preserves the local dev behaviour. This is read in
+`src/api.js`, and `frontend/vercel.json` pins the Vite framework and an SPA
+fallback.
+
+Fastest path is the Vercel CLI from inside `frontend/`:
+
+```bash
+cd frontend
+npm i -g vercel
+vercel                                   # first run links/creates the project
+vercel env add VITE_API_BASE_URL         # paste the backend HTTPS origin
+vercel --prod                            # deploy
+```
+
+Or import the repo in the Vercel dashboard, set **Root Directory** to
+`frontend`, and add `VITE_API_BASE_URL` under Settings → Environment Variables.
+
+Two things that will otherwise silently break the deploy: the backend origin
+**must be HTTPS** (an HTTPS Vercel page cannot call an HTTP API — the browser
+blocks it as mixed content; a tunnel like `cloudflared`/`ngrok` is the quick way
+to get TLS in front of a local backend), and the backend must allow the Vercel
+origin via CORS. The default `CORS_ORIGINS=*` works immediately; before a real
+demo, set `CORS_ORIGINS=https://<your-app>.vercel.app` to lock it down.
+
 ## Tests
 
 ```
-make test        # or: cd backend && python -m pytest -q
+make test        # both suites
+make test-api    # or: cd backend && python -m pytest -q
+make test-web    # or: cd frontend && node --test src/*.test.mjs
 ```
 
 Coverage is deliberately concentrated on the properties that are expensive to
@@ -195,6 +412,11 @@ get wrong: no patient crosses a fold, no feature sees the future, rolling
 windows match hand-computed values, the hourly grid stays gapless, forward-fill
 expires exactly at the cutoff, and the feature vector width is invariant to
 which signals happened to arrive.
+
+The frontend suite covers `src/triage.js` — the rules that decide which patient
+a clinician sees first, including that a high score on thin history never
+colours as an alert. It uses Node's built-in test runner, so it needs no
+`node_modules` and runs before `npm install`.
 
 ## Known limitations
 

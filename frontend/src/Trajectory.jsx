@@ -50,6 +50,15 @@ export default function Trajectory({ points, threshold }) {
 
   const yTicks = [0, 0.25, 0.5, 0.75, 1]
 
+  // Drop the leading zero on fractions (.25) to keep the axis quiet, but never
+  // on 1.00 -- ".00" at the top and ".00" at the bottom read as the same
+  // number and make the whole chart ambiguous.
+  const yLabel = (t) => (t >= 1 ? t.toFixed(2) : t.toFixed(2).slice(1))
+
+  // The crossing annotation flips to the left of its rule when the crossing
+  // happens near the right edge, so it never runs off the plot.
+  const crossNearEnd = cross && x(cross.hour) > PAD.left + plotW * 0.62
+
   return (
     <div className="trace-wrap">
       <div className="trace">
@@ -94,7 +103,7 @@ export default function Trajectory({ points, threshold }) {
                 fontFamily="var(--mono)"
                 fontSize="9"
               >
-                {t.toFixed(2).slice(1)}
+                {yLabel(t)}
               </text>
             </g>
           ))}
@@ -152,8 +161,9 @@ export default function Trajectory({ points, threshold }) {
               />
               <circle cx={x(cross.hour)} cy={y(cross.risk)} r="3.5" fill="var(--alert)" />
               <text
-                x={x(cross.hour) + 6}
-                y={PAD.top + 10}
+                x={x(cross.hour) + (crossNearEnd ? -7 : 7)}
+                y={PAD.top + plotH - 8}
+                textAnchor={crossNearEnd ? 'end' : 'start'}
                 fill="var(--alert)"
                 fontFamily="var(--mono)"
                 fontSize="9.5"
